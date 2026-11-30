@@ -602,6 +602,12 @@ def _generate_moves(rows, kind: str, sx: int, sy: int, srot: int) -> List[_Move]
         if y + max_dy_k[rot] < _VISIBLE_TOP:
             continue  # would lock entirely inside the buffer = top-out
         spin = spins.get(pose)
+        if spin is not None and spin[3] == 'mini' and not _place(
+                rows, placed_k[rot][x + _XOFF], y)[1]:
+            # A mini that clears nothing is a technicality — a T nudged
+            # against a wall with a last-second rotation. Don't go out of
+            # the way to enter by rotation just to trigger it.
+            spin = None
         if spin is not None:
             _rank, src, act, sk = spin
             actions = _trace(parents, src)

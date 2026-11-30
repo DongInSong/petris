@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.1 — 2026-11-30
+
+- The AI no longer goes out of its way to end a T placement with a
+  rotation just to register a mini T-spin that clears nothing (a T
+  nudged against a wall), and a zero-line mini is no longer announced
+  with a banner. Mini T-spins that clear a line are unchanged.
+
 ## 1.2.0 — 2026-11-30
 
 - **Manual play.** Hit ▶ in the sidebar (or *manual play* in the tray

@@ -45,7 +45,8 @@ def clear_banner(lines: int, t_spin: str, combo: int, b2b: int,
     if t_spin == 'full':
         out.append((("T-SPIN", "T-SPIN SINGLE", "T-SPIN DOUBLE", "T-SPIN TRIPLE")[min(lines, 3)], 1.0))
         big = lines >= 2
-    elif t_spin == 'mini':
+    elif t_spin == 'mini' and lines:
+        # A mini with no lines is too slight to announce; it still scores.
         out.append(("MINI T-SPIN", 0.8))
     elif lines == 4:
         out.append(("QUAD", 1.35))
