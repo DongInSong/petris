@@ -52,6 +52,19 @@ GRAVITY_BASE_MS = 500
 MOVE_BASE_MS = 120
 MIN_GRAVITY_MS = 40
 MIN_MOVE_MS = 25
+# Manual play. DAS = delay before a held left/right starts repeating, ARR =
+# the repeat interval after that; held soft drop repeats at its own rate.
+MANUAL_DAS_MS = 150
+MANUAL_ARR_MS = 35
+MANUAL_SOFT_DROP_MS = 35
+# Gravity starts gentle and tightens every 10 lines cleared by hand.
+MANUAL_GRAVITY_MS = 700
+MANUAL_GRAVITY_STEP = 0.85
+MANUAL_MIN_GRAVITY_MS = 90
+# If the window never gets (or silently loses) keyboard focus, hand the game
+# back to the AI after this long rather than leave pieces dropping unattended.
+MANUAL_UNFOCUSED_LIMIT_MS = 3_000
+
 # Pieces can't slam more often than this; makes each slam feel deliberate
 # rather than becoming a continuous drop waterfall.
 SLAM_COOLDOWN_MS = 500
@@ -68,6 +81,17 @@ class App:
         self.window = HoverWindow(self.game, theme=AMBIENT, settings=self.settings)
         self.window.on_before_exit = self._on_exit
         self.window.on_open_diary = self._open_diary_dialog
+        self.window.on_manual_changed = self._on_manual_changed
+        self.window.on_manual_key = self._on_manual_key
+
+        # Manual-play state (see _manual_frame).
+        self._manual = False
+        self._manual_dir = 0            # held left/right: -1, 0, +1
+        self._manual_dir_ms = 0.0       # repeat timer; starts at -DAS
+        self._manual_soft = False       # soft drop held
+        self._manual_soft_ms = 0.0
+        self._manual_lines = 0          # lines cleared this manual stint
+        self._manual_unfocused_ms = 0.0
 
         self.keyhook = KeyHook() if use_keyhook else None
 
@@ -204,13 +228,18 @@ class App:
             last_press_ms = self.keyhook.last_press_ms()
             if last_press_ms and (wall_now_ms - last_press_ms) <= ACTIVE_WINDOW_MS:
                 self.session.active_ms += dt
+        if self._manual:
+            # Hand play runs at its own pace: typing speed neither rushes the
+            # pieces nor inflates the score (the control keys are keystrokes
+            # too, so it would otherwise snowball).
+            self._multiplier = 1.0
         self.window.set_multiplier(self._multiplier)
 
         # Idle fade: measure from the most recent keystroke (or app launch if
         # nothing has been pressed yet — using session_start would reset on
         # every autosave). Window decides the actual opacity blend.
         ref_ms = last_press_ms if last_press_ms > 0 else self._launch_monotonic_ms
-        idle_sec = max(0.0, (wall_now_ms - ref_ms) / 1000.0)
+        idle_sec = 0.0 if self._manual else max(0.0, (wall_now_ms - ref_ms) / 1000.0)
         self.window.apply_idle_fade(idle_sec)
 
         # Fullscreen auto-hide: throttled — the shell call is cheap but there's
@@ -222,16 +251,19 @@ class App:
             self.window.apply_fullscreen_autohide(_is_other_app_fullscreen())
 
         # Rotate / lateral moves: discrete steps at move_interval.
-        self._move_accum_ms += dt
-        move_interval = self._move_interval_ms()
-        while self._move_accum_ms >= move_interval:
-            self._move_accum_ms -= move_interval
-            self._step_move()
+        if self._manual:
+            self._manual_frame(dt)
+        else:
+            self._move_accum_ms += dt
+            move_interval = self._move_interval_ms()
+            while self._move_accum_ms >= move_interval:
+                self._move_accum_ms -= move_interval
+                self._step_move()
 
         # Gravity: one-row descent at gravity_interval. Scaled 1/mult² so
         # hard typing almost slams pieces down.
         self._gravity_accum_ms += dt
-        grav_interval = self._gravity_interval_ms()
+        grav_interval = self._manual_gravity_ms() if self._manual else self._gravity_interval_ms()
         while self._gravity_accum_ms >= grav_interval:
             self._gravity_accum_ms -= grav_interval
             if self.game.piece is not None:
@@ -240,7 +272,8 @@ class App:
         # Once AI has finished rotating/moving the piece, and the user is
         # typing hard enough, slam the piece down instead of waiting for
         # gravity. This is the "hard-drop" feel at high multiplier.
-        self._try_slam()
+        if not self._manual:
+            self._try_slam()
 
         # Lock delay advances faster when typing (pass scaled dt).
         self.game.tick(int(dt * self._multiplier))
@@ -259,6 +292,8 @@ class App:
                 # Every lock emits a ClearEvent (rows may be empty).
                 self.session.on_piece_locked()
                 awarded = self.session.on_clear(evt, self._multiplier)
+                if self._manual:
+                    self._manual_lines += len(evt.rows)
                 # New piece just spawned — fresh plan needed.
                 self._current_plan = None
                 self._action_queue = []
@@ -321,6 +356,14 @@ class App:
         if now_ms - self._last_slam_ms < SLAM_COOLDOWN_MS:
             return  # honor cooldown to prevent slam-chain overload
         self._last_slam_ms = now_ms
+        self._hard_drop_with_effect()
+        self._diag_slam_count += 1
+
+    def _hard_drop_with_effect(self) -> None:
+        """Hard-drop the live piece and paint the slam trail it leaves."""
+        piece = self.game.piece
+        if piece is None:
+            return
         # Compute landing y via ghost-drop so we can paint the trail.
         ghost = piece.clone()
         grid = self.game.board.grid
@@ -346,7 +389,81 @@ class App:
         cols = sorted({piece.x + dx for dx, _ in _shape_minos(piece)})
         self.window.view.trigger_slam_effect(cols, start_row, end_row, piece.kind)
         self.game.hard_drop()
-        self._diag_slam_count += 1
+
+    # ---- manual play ------------------------------------------------------
+    def _on_manual_changed(self, on: bool) -> None:
+        self._manual = on
+        self._manual_dir = 0
+        self._manual_soft = False
+        self._manual_lines = 0
+        self._manual_unfocused_ms = 0.0
+        # Whatever the AI had queued is void; when it takes over again it
+        # re-plans from wherever the piece happens to be.
+        self._current_plan = None
+        self._action_queue = []
+        self._move_accum_ms = 0.0
+        self._gravity_accum_ms = 0.0
+        self.window.view.announce_mode(manual=on)
+
+    def _on_manual_key(self, name: str, pressed: bool) -> None:
+        if not self._manual:
+            return
+        game = self.game
+        if name == 'left' or name == 'right':
+            d = -1 if name == 'left' else 1
+            if pressed:
+                game.move(d)
+                self._manual_dir = d
+                self._manual_dir_ms = -MANUAL_DAS_MS
+            elif self._manual_dir == d:
+                self._manual_dir = 0
+        elif name == 'down':
+            self._manual_soft = pressed
+            if pressed:
+                game.soft_drop()
+                self._manual_soft_ms = 0.0
+        elif not pressed:
+            return
+        elif name == 'cw':
+            game.rotate(1)
+        elif name == 'ccw':
+            game.rotate(-1)
+        elif name == 'hold':
+            game.swap_hold()
+        elif name == 'hard_drop':
+            self._hard_drop_with_effect()
+        elif name == 'exit':
+            self.window.set_manual(False)
+
+    def _manual_frame(self, dt: float) -> None:
+        """Key-repeat for held keys, plus the focus watchdog."""
+        if self.window.isActiveWindow():
+            self._manual_unfocused_ms = 0.0
+        else:
+            self._manual_unfocused_ms += dt
+            if self._manual_unfocused_ms >= MANUAL_UNFOCUSED_LIMIT_MS:
+                self.window.set_manual(False)
+                return
+        if self._manual_dir:
+            self._manual_dir_ms += dt
+            while self._manual_dir_ms >= MANUAL_ARR_MS:
+                self._manual_dir_ms -= MANUAL_ARR_MS
+                if not self.game.move(self._manual_dir):
+                    # Against a wall / the stack: stay charged, don't spin.
+                    self._manual_dir_ms = 0.0
+                    break
+        if self._manual_soft:
+            self._manual_soft_ms += dt
+            while self._manual_soft_ms >= MANUAL_SOFT_DROP_MS:
+                self._manual_soft_ms -= MANUAL_SOFT_DROP_MS
+                if not self.game.soft_drop():
+                    self._manual_soft_ms = 0.0
+                    break
+
+    def _manual_gravity_ms(self) -> float:
+        level = self._manual_lines // 10
+        return max(MANUAL_MIN_GRAVITY_MS,
+                   MANUAL_GRAVITY_MS * (MANUAL_GRAVITY_STEP ** level))
 
     def _step_move(self) -> None:
         """Consume one rotation or lateral move; plan a new queue if empty."""

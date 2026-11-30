@@ -18,7 +18,7 @@ mirrors the title-bar actions.
 import sys
 from typing import Callable, Optional
 
-from PySide6.QtCore import QPoint, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt
 
 from ..__version__ import __version__
 from PySide6.QtGui import (
@@ -28,6 +28,7 @@ from PySide6.QtGui import (
     QColor,
     QGuiApplication,
     QIcon,
+    QKeyEvent,
     QMouseEvent,
     QPainter,
     QPixmap,
@@ -49,13 +50,36 @@ from ..settings import Settings
 from .board_view import BoardView
 from .themes import AMBIENT, ORDER as THEME_ORDER, Theme, get as get_theme
 
+_MANUAL_TIP_OFF = "play it yourself (←→↓ move · ↑/X/Z rotate · space drop · C hold)"
+_MANUAL_TIP_ON = "back to auto-play (Esc)"
+
 THEME_GLYPHS = {'ambient': '○', 'vivid': '●', 'neon': '◆',
                 'aurora': '❆', 'ember': '▲', 'mono': '◐', 'retro': '▦'}
 
 # Side bar is a fixed-size overlay on the right edge; its dimensions don't
 # change with UI scale, so buttons never squish.
 SIDE_BAR_W = 24
-SIDE_BAR_H = 276
+SIDE_BAR_H = 296
+
+# Manual-play controls: Qt key → action name understood by App. Letters are
+# also matched by Windows virtual-key code (see _manual_action) so they work
+# while a Korean/Japanese IME is switched on.
+_MANUAL_KEYS = {
+    Qt.Key_Left: 'left', Qt.Key_Right: 'right', Qt.Key_Down: 'down',
+    Qt.Key_Up: 'cw', Qt.Key_X: 'cw',
+    Qt.Key_Z: 'ccw', Qt.Key_Control: 'ccw',
+    Qt.Key_Space: 'hard_drop',
+    Qt.Key_C: 'hold', Qt.Key_Shift: 'hold',
+    Qt.Key_Escape: 'exit',
+}
+_MANUAL_VK = {0x58: 'cw', 0x5A: 'ccw', 0x43: 'hold'}  # X, Z, C
+
+
+def _manual_action(event: QKeyEvent) -> Optional[str]:
+    name = _MANUAL_KEYS.get(event.key())
+    if name is None and sys.platform == 'win32':
+        name = _MANUAL_VK.get(event.nativeVirtualKey())
+    return name
 DEFAULT_SIZE = QSize(340, 400)
 MIN_SIZE = QSize(160, 190)
 SNAP_MARGIN = 8
@@ -297,6 +321,11 @@ class HoverWindow(QWidget):
         self.theme = _theme_from_name(self.settings.theme, fallback=theme)
         self.on_before_exit: Optional[Callable[[], None]] = None
         self.on_open_diary: Optional[Callable[[], None]] = None
+        # Manual play: toggled from the sidebar / tray. While on, key events
+        # reaching this window are forwarded as (action name, pressed).
+        self.on_manual_changed: Optional[Callable[[bool], None]] = None
+        self.on_manual_key: Optional[Callable[[str, bool], None]] = None
+        self._manual = False
 
         self._quitting = False
         init_pct = self.settings.scale_pct if self.settings.scale_pct in SCALE_PRESETS else 100
@@ -355,6 +384,8 @@ class HoverWindow(QWidget):
 
         # Track mouse even when no button is down so enter/leave fires reliably.
         self.setMouseTracking(True)
+        # Manual play needs the window itself to hold keyboard focus.
+        self.setFocusPolicy(Qt.StrongFocus)
 
     # ---- side bar ---------------------------------------------------------
     def _build_title_bar(self) -> QWidget:
@@ -382,6 +413,7 @@ class HoverWindow(QWidget):
         self.btn_scale.setContextMenuPolicy(Qt.CustomContextMenu)
         self.btn_scale.customContextMenuRequested.connect(self._show_scale_menu)
         self.btn_theme = self._mk_btn(bar, "○", "theme: ambient (click to toggle)", self._toggle_theme)
+        self.btn_manual = self._mk_btn(bar, "▶", _MANUAL_TIP_OFF, self._toggle_manual)
         self.btn_diary = self._mk_btn(bar, "⋯", "diary", self._open_diary)
         # Opacity lives behind a button that pops up a slider on click. Small
         # footprint (survives at 50% scale) and avoids the visual confusion
@@ -398,7 +430,7 @@ class HoverWindow(QWidget):
         self.mult_bar.setToolTip("typing speed multiplier")
 
         for b in (
-            self.btn_hide, self.btn_scale, self.btn_theme,
+            self.btn_hide, self.btn_scale, self.btn_theme, self.btn_manual,
             self.btn_diary, self.btn_opacity,
             self.btn_tl, self.btn_tr, self.btn_bl, self.btn_br,
         ):
@@ -410,6 +442,7 @@ class HoverWindow(QWidget):
         vl.addWidget(self.btn_quit, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_hide, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_scale, alignment=Qt.AlignHCenter)
+        vl.addWidget(self.btn_manual, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_opacity, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_tl, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_tr, alignment=Qt.AlignHCenter)
@@ -469,6 +502,11 @@ class HoverWindow(QWidget):
             ai_menu.addAction(act)
             act.triggered.connect(lambda _=False, m=mode_key: self._set_ai_mode(m))
             self._ai_actions[mode_key] = act
+
+        self._act_manual = QAction("manual play", menu)
+        self._act_manual.setCheckable(True)
+        self._act_manual.triggered.connect(lambda checked: self.set_manual(checked))
+        menu.addAction(self._act_manual)
 
         act_diary = QAction("diary…", menu)
         act_diary.triggered.connect(self._open_diary)
@@ -580,6 +618,64 @@ class HoverWindow(QWidget):
         act = getattr(self, '_ai_actions', {}).get(mode)
         if act is not None:
             act.setChecked(True)
+
+    # ---- manual play ------------------------------------------------------
+    def is_manual(self) -> bool:
+        return self._manual
+
+    def _toggle_manual(self) -> None:
+        self.set_manual(not self._manual)
+
+    def set_manual(self, on: bool) -> None:
+        """Hand the pieces to the user (or back to the AI). Turning it on
+        pulls keyboard focus to this window — the controls only work while
+        it has focus, so typing in other apps is never hijacked."""
+        if on == self._manual:
+            return
+        self._manual = on
+        self.btn_manual.setText("■" if on else "▶")
+        self.btn_manual.setToolTip(_MANUAL_TIP_ON if on else _MANUAL_TIP_OFF)
+        act = getattr(self, '_act_manual', None)
+        if act is not None:
+            act.setChecked(on)
+        if on:
+            self._hidden_for_fullscreen = False
+            if not self.isVisible():
+                self.show()
+            self.raise_()
+            self.activateWindow()
+            self.setFocus(Qt.OtherFocusReason)
+        if self.on_manual_changed is not None:
+            self.on_manual_changed(on)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self._manual and self.on_manual_key is not None:
+            name = _manual_action(event)
+            if name is not None:
+                # OS key-repeat is ignored: App runs its own, snappier one.
+                if not event.isAutoRepeat():
+                    self.on_manual_key(name, True)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def keyReleaseEvent(self, event: QKeyEvent) -> None:
+        if self._manual and self.on_manual_key is not None:
+            name = _manual_action(event)
+            if name is not None:
+                if not event.isAutoRepeat():
+                    self.on_manual_key(name, False)
+                event.accept()
+                return
+        super().keyReleaseEvent(event)
+
+    def changeEvent(self, event) -> None:
+        # Clicking away hands the game straight back to the AI, so a piece
+        # is never left hanging while the user works in another window.
+        if (event.type() == QEvent.ActivationChange and self._manual
+                and not self.isActiveWindow()):
+            self.set_manual(False)
+        super().changeEvent(event)
 
     def _cycle_scale(self) -> None:
         self._scale_idx = (self._scale_idx + 1) % len(SCALE_PRESETS)
@@ -820,6 +916,7 @@ class HoverWindow(QWidget):
             (self.btn_quit, 20),
             (self.btn_hide, 20),
             (self.btn_scale, 20),
+            (self.btn_manual, 20),
             (self.btn_opacity, 20),
             (self.btn_tl, 20),
             (self.btn_tr, 20),

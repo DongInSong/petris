@@ -8,6 +8,8 @@ It plays itself in the corner of your screen. Typing speeds up the blocks and sc
 
 <p align="center"><img src="screenshot.png" width="200" alt="Petris running in the corner of the screen"></p>
 
+Want a turn? Hit ▶ in the hover sidebar (or *manual play* in the tray menu) and play it yourself: ←/→ move, ↓ soft drop, ↑ or X rotate, Z rotate back, Space hard drop, C hold, Esc hands it back. Clicking away also hands it back.
+
 Windows only.
 
 ## Install

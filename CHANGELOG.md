@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.2.0 — 2026-11-30
+
+- **Manual play.** Hit ▶ in the sidebar (or *manual play* in the tray
+  menu) to take over from the AI: ←/→ move (with auto-repeat), ↓ soft
+  drop, ↑ / X rotate, Z / Ctrl rotate back, Space hard drop, C / Shift
+  hold, Esc back to auto.
+  - Keys are read only while the Petris window has focus — typing in
+    other apps is never captured. Clicking away (or 3 s without focus)
+    hands the game back to the AI, which re-plans from wherever the
+    piece is.
+  - Hand play runs at its own pace: gravity starts at 700 ms/row and
+    tightens every 10 lines; the typing multiplier is pinned at 1× so
+    control keys don't inflate the score. Points still go to the diary.
+  - Letter keys are matched by virtual-key code too, so they work with a
+    Korean IME switched on.
+
 ## 1.1.0 — 2026-11-30
 
 - Rewrite the AI search core. Measured over 10 games × 300 pieces (raw

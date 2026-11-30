@@ -167,6 +167,8 @@ class BoardView(QWidget):
         self._shimmer_origin: Tuple[int, int] = (0, 0)
         # Rendered block sprites, keyed by everything that affects the look.
         self._sprites: dict = {}
+        # True while the user is playing by hand (shows the MANUAL tag).
+        self._manual_tag = False
 
     def set_theme(self, theme: Theme) -> None:
         self.theme = theme
@@ -392,7 +394,8 @@ class BoardView(QWidget):
         mfont.setPointSize(max(9, base_pt * 5 // 8))
         mfont.setBold(True)
         p.setFont(mfont)
-        mtext = f"×{m:.1f}"
+        # In manual play the multiplier is pinned at 1× — show the mode instead.
+        mtext = "MANUAL" if self._manual_tag else f"×{m:.1f}"
         mfm = p.fontMetrics()
         mtw = mfm.horizontalAdvance(mtext)
         frac = max(0.0, min(1.0, (m - 1.0) / 7.0))
@@ -894,6 +897,19 @@ class BoardView(QWidget):
             x = off_x + (dx - min_dx) * scale
             y = off_y + (dy - min_dy) * scale
             self._draw_cell(p, x, y, scale, kind, alpha=alpha)
+
+    # ---- mode ------------------------------------------------------------
+    def announce_mode(self, manual: bool) -> None:
+        """Banner for the hand-off between the AI and the user, and the
+        small persistent tag that marks manual play."""
+        self._manual_tag = manual
+        cell = self._cell_size()
+        bx, by, bw, bh = self._board_rect(cell)
+        lines = ([("YOUR TURN", 1.0), ("←→↓  ↑/Z/X  SPACE  C", 0.5), ("ESC = AUTO", 0.5)]
+                 if manual else [("AUTO", 1.0)])
+        self.effects.callout(lines, bx + bw / 2, by + bh * 0.42,
+                             self.theme.score_rgb, rise=cell * 0.8,
+                             life_ms=2600 if manual else 900)
 
     # ---- effects trigger --------------------------------------------------
     def trigger_lock_effect(self, cells: List[Tuple[int, int]], piece_kind: str) -> None:

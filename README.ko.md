@@ -8,6 +8,8 @@
 
 <p align="center"><img src="screenshot.png" width="200" alt="화면 구석에서 도는 펫트리스"></p>
 
+직접 두고 싶으면 사이드바의 ▶ (또는 트레이 메뉴의 *manual play*)를 누르세요. ←/→ 이동, ↓ 소프트드롭, ↑ 또는 X 회전, Z 반대 회전, Space 하드드롭, C 홀드, Esc로 다시 자동. 다른 창을 클릭해도 자동으로 돌아갑니다.
+
 Windows 전용.
 
 ## 설치
