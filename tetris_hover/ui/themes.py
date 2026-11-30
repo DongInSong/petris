@@ -1,20 +1,24 @@
 """Theme presets.
 
-    ambient — pastel, low-key; the default. Beveled blocks, square particles.
+    ambient — pastel, low-key; the default. Soft rounded blocks, square particles.
     vivid   — arcade candy: glossy rounded blocks, confetti bursts.
     neon    — cyberpunk glow: lit-tube blocks, velocity sparks.
     aurora  — frosted glass: translucent icy blocks, drifting orbs.
     retro   — Game Boy LCD: pea-green panel, monochrome blocks, pixel dust.
+    ember   — forge: coal-dark blocks lit from within, rising embers.
+    mono    — ink on paper: flat greys with one vermilion accent.
 
 Visual identity per theme is carried by four style switches consumed by
 BoardView/EffectLayer: block_style, ghost_style, particle_style, panel.
 """
 from dataclasses import dataclass
-from typing import Dict, Tuple
+from typing import Dict, Optional, Tuple
 
 from ..core.pieces import (
     COLORS_AMBIENT,
     COLORS_AURORA,
+    COLORS_EMBER,
+    COLORS_MONO,
     COLORS_NEON,
     COLORS_RETRO,
     COLORS_VIVID,
@@ -41,17 +45,27 @@ class Theme:
     multiplier_high_rgb: RGB = (255, 160, 60)   # at multiplier ≈ 8.0
     text_outline_rgb: RGB = (0, 0, 0)
     text_glow: bool = False
-    # Block rendering style: 'bevel' (flat fill + 2px bevel edges),
+    # Block rendering style: 'soft' (rounded pastel with a gentle gradient),
+    # 'bevel' (flat fill + 2px bevel edges), 'ember' (coal lit from within),
+    # 'flat' (ink-flat rounded square),
     # 'candy' (glossy rounded gradient), 'neon' (dark tube + bloom),
     # 'glass' (translucent frosted), 'lcd' (solid monochrome pixel).
     block_style: str = 'bevel'
     # Ghost piece: 'fill' (faint solid) or 'outline' (hollow frame).
     ghost_style: str = 'fill'
-    # Particle shape: 'square', 'confetti', 'spark', 'orb'.
+    # Particle shape: 'square', 'confetti', 'spark', 'orb', 'ember'.
     particle_style: str = 'square'
     # Paint a rounded backdrop panel (bg_rgb @ bg_alpha) behind the playfield.
     # Only retro uses it — every other theme floats on the desktop.
     panel: bool = False
+    # Colour of lock / line-clear flashes. White reads as light on most
+    # themes; retro flashes in ink instead.
+    flash_rgb: RGB = (255, 255, 255)
+    # A glint that sweeps diagonally across the blocks every few seconds.
+    shimmer: bool = False
+    # Faint side rails + floor line that hint at the well without painting a
+    # playfield. None = draw nothing (retro has its own panel).
+    rail_rgb: Optional[RGB] = None
 
 
 AMBIENT = Theme(
@@ -63,6 +77,8 @@ AMBIENT = Theme(
     particle_life_ms=700,
     particle_speed=1.2,
     particle_count=10,
+    block_style='soft',
+    rail_rgb=(200, 210, 230),
 )
 
 VIVID = Theme(
@@ -81,6 +97,8 @@ VIVID = Theme(
     block_style='candy',
     ghost_style='outline',
     particle_style='confetti',
+    shimmer=True,
+    rail_rgb=(255, 226, 92),
 )
 
 NEON = Theme(
@@ -101,6 +119,7 @@ NEON = Theme(
     block_style='neon',
     ghost_style='outline',
     particle_style='spark',
+    rail_rgb=(0, 255, 255),
 )
 
 AURORA = Theme(
@@ -119,6 +138,8 @@ AURORA = Theme(
     block_style='glass',
     ghost_style='outline',
     particle_style='orb',
+    shimmer=True,
+    rail_rgb=(150, 220, 255),
 )
 
 RETRO = Theme(
@@ -139,11 +160,51 @@ RETRO = Theme(
     ghost_style='fill',
     particle_style='square',
     panel=True,
+    flash_rgb=(15, 56, 15),
+)
+
+EMBER = Theme(
+    name='ember',
+    block_colors=COLORS_EMBER,
+    bg_alpha=0,
+    bg_rgb=(24, 12, 10),
+    ghost_alpha=120,
+    particle_life_ms=900,
+    particle_speed=1.5,
+    particle_count=14,
+    score_rgb=(255, 150, 50),             # forge orange
+    multiplier_low_rgb=(255, 190, 90),
+    multiplier_high_rgb=(255, 70, 40),
+    text_glow=True,
+    block_style='ember',
+    ghost_style='outline',
+    particle_style='ember',
+    flash_rgb=(255, 236, 190),
+    rail_rgb=(255, 120, 40),
+)
+
+MONO = Theme(
+    name='mono',
+    block_colors=COLORS_MONO,
+    bg_alpha=0,
+    bg_rgb=(16, 16, 18),
+    ghost_alpha=150,
+    particle_life_ms=520,
+    particle_speed=2.0,
+    particle_count=9,
+    score_rgb=(250, 250, 252),
+    multiplier_low_rgb=(200, 202, 210),
+    multiplier_high_rgb=(255, 92, 60),    # accent takes over at full speed
+    text_outline_rgb=(12, 12, 14),
+    block_style='flat',
+    ghost_style='outline',
+    particle_style='square',
+    rail_rgb=(240, 240, 244),
 )
 
 
-ORDER = ('ambient', 'vivid', 'neon', 'aurora', 'retro')
-_BY_NAME = {t.name: t for t in (AMBIENT, VIVID, NEON, AURORA, RETRO)}
+ORDER = ('ambient', 'vivid', 'neon', 'aurora', 'ember', 'mono', 'retro')
+_BY_NAME = {t.name: t for t in (AMBIENT, VIVID, NEON, AURORA, EMBER, MONO, RETRO)}
 
 
 def get(name: str) -> Theme:

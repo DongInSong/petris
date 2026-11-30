@@ -7,12 +7,14 @@ transparent in real use, so both extremes matter) and writes PNGs to
 
 Usage:
   QT_QPA_PLATFORM=offscreen python3 scripts/theme_preview.py --outdir /tmp/themes
+  ... --effects     # also stage a T-spin double + slam mid-animation
 """
 from __future__ import annotations
 
 import argparse
 import os
 import sys
+import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -77,6 +79,8 @@ def main() -> None:
     ap.add_argument('--outdir', default='/tmp/themes')
     ap.add_argument('--width', type=int, default=340)
     ap.add_argument('--height', type=int, default=400)
+    ap.add_argument('--effects', action='store_true',
+                    help='stage a big clear + slam so banners, beams and rings show')
     args = ap.parse_args()
 
     outdir = Path(args.outdir)
@@ -91,13 +95,26 @@ def main() -> None:
         view.resize(args.width, args.height)
         view._score = 48230.0
         view._multiplier = 3.7
-        # Burst a clear effect mid-stack so particle styles show up.
         cell = view._cell_size()
         bx, by, bw, bh = view._board_rect(cell)
-        view.effects.burst(theme, bx + bw * 0.5, by + bh * 0.82,
-                           theme.block_colors['T'])
-        view.effects.burst(theme, bx + bw * 0.25, by + bh * 0.86,
-                           theme.block_colors['I'])
+        if args.effects:
+            # Stage a T-spin double plus a slam, then let the clock run a
+            # moment so the time-based effects are mid-flight in the still.
+            view.trigger_clear_effect([TOTAL_H - 3, TOTAL_H - 4], 'T', t_spin='full',
+                                      combo=2, b2b=3, points=1850)
+            view.trigger_slam_effect([6, 7, 8], BUFFER + 2, BUFFER + 15, 'L')
+            for _ in range(40):
+                view._multiplier = 7.0
+                view._spawn_speed_lines(bx, by, bw, bh, cell)
+                view._last_speed_line_ms = 0.0
+            view.effects._shake_amp = 0.0  # keep the still un-jolted
+            time.sleep(0.11)
+        else:
+            # Burst a clear effect mid-stack so particle styles show up.
+            view.effects.burst(theme, bx + bw * 0.5, by + bh * 0.82,
+                               theme.block_colors['T'])
+            view.effects.burst(theme, bx + bw * 0.25, by + bh * 0.86,
+                               theme.block_colors['I'])
         for _ in range(6):
             view.effects.step()
         for bg in ('dark', 'light'):

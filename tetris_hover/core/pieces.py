@@ -143,6 +143,31 @@ COLORS_RETRO: Dict[str, Tuple[int, int, int]] = {
     'L': (27, 76, 27),
 }
 
+# Forge palette (ember theme): every piece is a different heat of the same
+# fire, from white-gold down to deep coal red. Shapes carry identity; colour
+# carries temperature.
+COLORS_EMBER: Dict[str, Tuple[int, int, int]] = {
+    'I': (255, 214, 110),   # white gold
+    'O': (255, 176, 46),    # amber
+    'T': (255, 96, 64),     # flame
+    'S': (255, 138, 36),    # orange
+    'Z': (232, 54, 44),     # cherry red
+    'J': (198, 64, 96),     # cooling crimson
+    'L': (255, 118, 84),    # salmon heat
+}
+
+# Ink palette (mono theme): paper whites and graphite greys, with the T as
+# the single vermilion accent.
+COLORS_MONO: Dict[str, Tuple[int, int, int]] = {
+    'I': (246, 246, 248),
+    'O': (218, 219, 224),
+    'T': (255, 92, 60),     # the accent
+    'S': (190, 192, 200),
+    'Z': (158, 160, 170),
+    'J': (118, 121, 132),
+    'L': (86, 89, 100),
+}
+
 BOARD_W = 10
 BOARD_H = 20
 BUFFER = 4

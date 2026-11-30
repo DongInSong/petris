@@ -50,7 +50,7 @@ from .board_view import BoardView
 from .themes import AMBIENT, ORDER as THEME_ORDER, Theme, get as get_theme
 
 THEME_GLYPHS = {'ambient': '○', 'vivid': '●', 'neon': '◆',
-                'aurora': '❆', 'retro': '▦'}
+                'aurora': '❆', 'ember': '▲', 'mono': '◐', 'retro': '▦'}
 
 # Side bar is a fixed-size overlay on the right edge; its dimensions don't
 # change with UI scale, so buttons never squish.

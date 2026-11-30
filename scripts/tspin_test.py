@@ -7,6 +7,9 @@ Replays the AI through a faithful simulation of app.py's frame loop:
 - For every locked piece, we compare what the AI *planned* (T-spin or normal)
   against what the engine *detected* (t_spin field on ClearEvent).
 
+- Every lock is also checked against the board the planner predicted, and
+  planner wall time is sampled (it runs inside the UI frame loop).
+
 A T-spin plan that doesn't fire reveals one of two things:
   1. Algorithm bug — the planned pose isn't actually a T-spin pose.
   2. Timing failure — gravity / lock-delay / slam intervened so the final
@@ -31,7 +34,18 @@ sys.path.insert(0, str(REPO))
 
 from tetris_hover.core.game import Game, ClearEvent, TopOutEvent, LOCK_DELAY_MS
 from tetris_hover.core.scoring import Session
-from tetris_hover.ai.player import plan, plan_to_actions, Plan
+from tetris_hover.ai.player import plan, plan_to_actions, Plan, _to_rows
+
+# Planner wall-time samples (ms) across all games — the planner runs inside
+# the UI frame loop, so its worst case matters as much as its average.
+PLAN_TIMES_MS: list[float] = []
+
+
+def timed_plan(game: Game, mode: str):
+    t0 = time.perf_counter()
+    p = plan(game, mode=mode)
+    PLAN_TIMES_MS.append((time.perf_counter() - t0) * 1000)
+    return p
 
 # Mirror the timing constants from tetris_hover.app so this is faithful.
 GRAVITY_BASE_MS = 500
@@ -76,7 +90,8 @@ def run_game(seed: int, mode: str, max_pieces: int, mult: float, verbose: bool):
     """Run one game and return per-piece records + death count.
 
     Each record is a tuple:
-      (piece_kind, planned_tspin_kind, planned_use_hold, actual_tspin_kind, lines_cleared)
+      (piece_kind, planned_tspin_kind, planned_use_hold, actual_tspin_kind,
+       lines_cleared, board_matches_plan)
     """
     game = Game(seed=seed)
     session = Session()
@@ -99,7 +114,7 @@ def run_game(seed: int, mode: str, max_pieces: int, mult: float, verbose: bool):
 
         # Plan when needed.
         if not action_queue and current_plan is None and game.piece is not None:
-            p = plan(game, mode=mode)
+            p = timed_plan(game, mode)
             if p is None:
                 break
             current_plan = p
@@ -120,7 +135,7 @@ def run_game(seed: int, mode: str, max_pieces: int, mult: float, verbose: bool):
                 else:
                     step_action(game, a)
             elif current_plan is None and game.piece is not None:
-                p = plan(game, mode=mode)
+                p = timed_plan(game, mode)
                 if p is None:
                     break
                 current_plan = p
@@ -167,14 +182,24 @@ def run_game(seed: int, mode: str, max_pieces: int, mult: float, verbose: bool):
                 if last_planned is not None:
                     planned_tspin = last_planned.tspin_kind if last_planned.is_tspin else ''
                     planned_hold = last_planned.use_hold
+                # Did the piece lock where the planner said it would?
+                placed_ok = (
+                    last_planned is None
+                    or last_planned.expected_rows is None
+                    or _to_rows(game.board.grid) == last_planned.expected_rows
+                )
                 records.append((
                     evt.piece_kind,
                     planned_tspin,
                     planned_hold,
                     evt.t_spin,
                     len(evt.rows),
+                    placed_ok,
                 ))
                 pieces_processed += 1
+                if verbose and not placed_ok:
+                    print(f"  MISPLACED seed={seed} piece#{pieces_processed}: "
+                          f"kind={evt.piece_kind} actions={last_planned.actions}")
                 if verbose and planned_tspin and planned_tspin != evt.t_spin:
                     print(f"  MISMATCH seed={seed} piece#{pieces_processed}: "
                           f"planned={planned_tspin} actual={evt.t_spin or 'none'} "
@@ -201,6 +226,7 @@ def summarize(label: str, all_records: list, total_games: int, total_deaths: int
     mini_planned_no_spin = sum(1 for r in all_records if r[1] == 'mini' and r[3] == '')
     line_clears = sum(1 for r in all_records if r[4] > 0)
     by_lines = {n: sum(1 for r in all_records if r[4] == n) for n in (1, 2, 3, 4)}
+    misplaced = sum(1 for r in all_records if not r[5])
 
     def pct(num, denom):
         return f"{100*num/denom:.1f}%" if denom else "—"
@@ -214,6 +240,11 @@ def summarize(label: str, all_records: list, total_games: int, total_deaths: int
     print(f"  raw score:              {total_score:.0f} ({score_per_100:.0f} per 100 pieces)")
     print(f"  line clears:            {line_clears} "
           f"(1×{by_lines[1]} 2×{by_lines[2]} 3×{by_lines[3]} 4×{by_lines[4]})")
+    print(f"  misplaced vs plan:      {misplaced}  <- execution diverged from the plan")
+    if PLAN_TIMES_MS:
+        ts = sorted(PLAN_TIMES_MS)
+        print(f"  plan time (ms):         avg {sum(ts)/len(ts):.1f}  "
+              f"p95 {ts[int(len(ts)*0.95)]:.1f}  max {ts[-1]:.1f}")
     print(f"  T-spin plans (full):    {full_planned}")
     print(f"  T-spin plans (mini):    {mini_planned}")
     print(f"  T-spin actual (full):   {full_actual}")

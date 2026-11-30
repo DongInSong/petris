@@ -23,7 +23,7 @@ class Settings:
     y: Optional[int] = None
     scale_pct: int = 100
     opacity_pct: int = 100
-    theme: str = "ambient"  # 'ambient' | 'vivid'
+    theme: str = "ambient"  # any name in ui.themes.ORDER
     sidebar_side: str = "left"  # 'left' | 'right'
     hard_drop_threshold: float = 5.0
     # AI playstyle: 'calm' (steady singles), 'tetris' (banks the I piece and

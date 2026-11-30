@@ -82,6 +82,8 @@ class App:
         self._launch_monotonic_ms = self._session_start_wall
         self._fullscreen_check_accum_ms = 0.0
         self._last_keystroke_seen = 0
+        # Day this run was last counted as a diary session (None = not yet).
+        self._session_day: Optional[str] = None
 
         self._elapsed = QElapsedTimer()
         self._elapsed.start()
@@ -260,8 +262,17 @@ class App:
                 # New piece just spawned — fresh plan needed.
                 self._current_plan = None
                 self._action_queue = []
-                if evt.rows:
-                    self.window.view.trigger_clear_effect(evt.rows, evt.piece_kind)
+                if evt.rows or evt.t_spin:
+                    self.window.view.trigger_clear_effect(
+                        evt.rows, evt.piece_kind,
+                        t_spin=evt.t_spin,
+                        combo=self.session.combo,
+                        b2b=self.session.b2b,
+                        perfect=evt.perfect_clear,
+                        points=awarded,
+                    )
+                else:
+                    self.window.view.trigger_lock_effect(evt.cells, evt.piece_kind)
                 if awarded > 0:
                     self.window.set_score(self._today_total() + self.session.score)
 
@@ -386,7 +397,15 @@ class App:
         )
         if snapshot.score == 0 and snapshot.keystrokes == 0 and duration_sec < 5:
             return
-        self.diary.merge_session(session=snapshot, duration_sec=duration_sec)
+        # Autosaves fold in deltas of the same run; only the first merge of
+        # a run — or the first after midnight — counts as a new session.
+        today = _today()
+        self.diary.merge_session(
+            session=snapshot,
+            duration_sec=duration_sec,
+            new_session=self._session_day != today,
+        )
+        self._session_day = today
         self.diary.save()
         # Reset the per-interval counters so subsequent autosaves only fold in new activity.
         self.session.score = 0.0

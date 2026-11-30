@@ -1,5 +1,54 @@
 # Changelog
 
+## 1.1.0 — 2026-11-30
+
+- Rewrite the AI search core. Measured over 10 games × 300 pieces (raw
+  score per 100 pieces): **calm** 4,935 → 5,188, **tetris** 8,057 → 9,574
+  (4-line clears 177 → 236), **tspin** 10,798 → 11,935. Zero top-outs, and every piece locks exactly where planned,
+  at 1×–8× speed.
+  - Move generation is now a breadth-first search over the engine's own
+    actions (move / rotate with SRS kicks / soft drop), so the AI finds
+    tucks under overhangs and kick-ins — not just straight drops — and
+    always emits a path the engine can actually execute.
+  - Two-ply lookahead: the best candidates are re-scored by the best
+    reply of the known next piece.
+  - Boards are evaluated as row bitmasks with lookup tables; a plan
+    costs ~1–3 ms (was up to ~25 ms in tspin mode, inside the frame loop).
+- tspin: stop spending the T on spins that clear nothing. A 0-line spin
+  is now charged like any other wasted T (plus a penalty for plugging
+  the slot), the T is banked unless it can fire a real T-spin double,
+  and the other pieces are rewarded for completing the two rows around
+  a slot rather than for merely leaving a pocket open. T pieces spent
+  without clearing a line: ~6% → ~1.5%; T-spin doubles 69 → 89.
+- Presentation pass — locks and clears now have weight:
+  - Banners for anything better than a single (`DOUBLE`, `TRIPLE`,
+    `QUAD`, `T-SPIN DOUBLE`, `ALL CLEAR`, …) with back-to-back and combo
+    lines underneath, plus a `+points` popup rising from the cleared rows.
+  - Cleared rows wipe outward in a flash before the particles fly; quads
+    and T-spin doubles add a shockwave ring and a screen jolt.
+  - Pieces flash as they lock. Hard-drop slams leave a light beam down
+    each column, kick dust out sideways, and bump the board.
+  - Speed lines stream up the well while the typing multiplier is ≥ 2.5×.
+  - Top-outs flash and shake as the stack collapses.
+- Two new themes: **ember** (coal-dark blocks that glow and breathe from
+  within, rising cinders) and **mono** (flat ink greys with a single
+  vermilion accent).
+- Theme polish: ambient blocks are now soft rounded tiles with a thin
+  outline (they no longer dissolve into light wallpapers); vivid and
+  aurora get a glint that sweeps across the stack every few seconds;
+  every floating theme gets faint side rails and a floor line.
+- neon / ember: score, multiplier and banner text no longer smear. The
+  glow is now a smooth halo stroked around the glyph outlines instead of
+  stacked offset copies of the text.
+- Blocks are drawn from a sprite cache, so despite the extra effects a
+  frame paints faster than before (neon 3.0 → 1.7 ms avg).
+- `scripts/theme_preview.py --effects` stages a T-spin double and a slam
+  mid-animation for eyeballing banners, beams and rings.
+- Diary: `sessions` counted every 30-second autosave as a new session;
+  it now counts app launches (per day).
+- `scripts/tspin_test.py` also reports planner time and whether each
+  piece locked where the plan said it would.
+
 ## 1.0.4 — 2026-06-12
 
 - Two new themes: **aurora** (frosted-glass blocks, drifting orb

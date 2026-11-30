@@ -131,7 +131,11 @@ class Diary:
         today: Optional[str] = None,
         session: Session,
         duration_sec: int,
+        new_session: bool = True,
     ) -> DayRecord:
+        """Fold a session's counters into the day's record. Pass
+        new_session=False for follow-up merges from the same app run
+        (autosaves), so `sessions` counts launches rather than saves."""
         d = today or date.today().isoformat()
         rec = self.days.get(d, DayRecord.empty(d))
         rec.score += session.score
@@ -143,7 +147,8 @@ class Diary:
         rec.active_sec += int(session.active_ms / 1000)
         rec.max_combo = max(rec.max_combo, session.max_combo)
         rec.max_b2b = max(rec.max_b2b, session.max_b2b)
-        rec.sessions += 1
+        if new_session or rec.sessions == 0:
+            rec.sessions += 1
         self.days[d] = rec
         return rec
 

@@ -1,9 +1,12 @@
-"""Widget that paints the tetris board, pieces, ghost, preview, and score overlay."""
+"""Widget that paints the board, pieces, ghost, preview, score overlay, and
+the effect layer (flashes, beams, callouts, shake)."""
+import math
+import random
 import time
-from typing import List
+from typing import List, Optional, Tuple
 
 from PySide6.QtCore import Qt, QRectF
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from ..core.game import Game, Piece
@@ -18,18 +21,55 @@ PREVIEW_COUNT = 4
 SCORE_BUMP_MS = 350
 SCORE_BUMP_MAX = 1.35
 
+# Shimmer: a diagonal glint crosses the blocks once per period.
+SHIMMER_PERIOD_MS = 5200
+SHIMMER_SWEEP_MS = 900
+# Multiplier at which speed lines start, and where they reach full density.
+SPEED_LINES_FROM = 2.5
+SPEED_LINES_FULL = 7.0
+# Ember blocks breathe through this many cached brightness steps.
+EMBER_PULSE_STEPS = 8
+
+# Display faces. Bahnschrift ships with Windows 10+ and has the condensed,
+# engineered look banners want; the rest are fallbacks.
+_BANNER_FAMILIES = ["Bahnschrift", "Segoe UI", "DejaVu Sans", "Arial"]
+
+
+def clear_banner(lines: int, t_spin: str, combo: int, b2b: int,
+                 perfect: bool) -> Tuple[List[Tuple[str, float]], bool]:
+    """Banner text for a lock result. Returns ([(text, relative size)], big)
+    — empty when the lock isn't worth announcing (a plain single). `combo`
+    and `b2b` are the session counters *after* the clear was applied."""
+    out: List[Tuple[str, float]] = []
+    big = False
+    if t_spin == 'full':
+        out.append((("T-SPIN", "T-SPIN SINGLE", "T-SPIN DOUBLE", "T-SPIN TRIPLE")[min(lines, 3)], 1.0))
+        big = lines >= 2
+    elif t_spin == 'mini':
+        out.append(("MINI T-SPIN", 0.8))
+    elif lines == 4:
+        out.append(("QUAD", 1.35))
+        big = True
+    elif lines == 3:
+        out.append(("TRIPLE", 1.0))
+    elif lines == 2:
+        out.append(("DOUBLE", 0.9))
+    if perfect and lines > 0:
+        out.insert(0, ("ALL CLEAR", 1.2))
+        big = True
+    hard = lines == 4 or (bool(t_spin) and lines >= 1)
+    if hard and b2b >= 2:
+        out.append((f"BACK-TO-BACK ×{b2b - 1}", 0.6))
+    if lines > 0 and combo >= 2:
+        out.append((f"{combo} COMBO", 0.7))
+    return out, big
+
 # 8-direction offsets for drawing a text outline. A plain drop shadow only
 # helps against dark backgrounds — the overlay can sit over a white browser
 # or bright wallpaper, so we stroke in every direction.
 _OUTLINE_OFFSETS = ((-1, -1), (-1, 0), (-1, 1),
                     (0, -1),           (0, 1),
                     (1, -1),  (1, 0),  (1, 1))
-
-# Alpha steps for the neon halo passes (outermost → innermost). Actual pixel
-# radii are derived per-call from font height so small text doesn't get
-# swamped by a fixed 4 px glow.
-_NEON_GLOW_ALPHAS = (28, 70, 130, 200)
-
 
 def _draw_outlined_text(p: QPainter, x: int, y: int, text: str,
                         fill: QColor,
@@ -44,41 +84,54 @@ def _draw_outlined_text(p: QPainter, x: int, y: int, text: str,
 
 
 def _draw_neon_text(p: QPainter, x: int, y: int, text: str,
-                    glow_rgb: tuple, core_alpha: int = 250) -> None:
-    """Cyberpunk halo on a transparent canvas: dark backstop → colored glow
-    → lit core. The backstop is what keeps the text readable on white
-    wallpapers (saturated colors alone disappear into bright pixels). Glow
-    radius is derived from font height so a tiny multiplier readout doesn't
-    drown under the same halo as the big score number.
-    """
-    # Dark backstop: a single tight outline that anchors the glyphs against
-    # bright wallpapers and gives the colored halo a darker pixel to land on.
-    # Kept to radius 1 so small text (multiplier at 50% scale) doesn't get
-    # eaten by its own outline.
-    p.setPen(QColor(0, 0, 0, 200))
-    for dx, dy in _OUTLINE_OFFSETS:
-        p.drawText(x + dx, y + dy, text)
+                    glow_rgb: tuple, core_alpha: int = 250,
+                    light: bool = False) -> None:
+    """Lit-sign text on a transparent canvas: crisp glyphs with a tight,
+    smooth halo.
 
+    The glyphs are turned into an outline path and the halo is that path
+    stroked with wide, faint, round-joined pens — a real even falloff around
+    every stroke. (Stamping offset copies of the text, the obvious trick,
+    smears: the copies read as ghost letters, worst on thin digits and on
+    the small multiplier readout.) Layers, back to front:
+      1. dark keyline — keeps the text legible on white wallpapers and gives
+         the colour something darker to sit on;
+      2. one or two colour halo strokes, sized from the font height so small
+         text gets a proportionally small glow;
+      3. the solid glyphs in a lightened tint of the glow colour.
+    `light` drops the outer halo — used for banners, which are redrawn at a
+    new size every frame.
+    """
+    font = p.font()
     fh = p.fontMetrics().height()
-    # Outer radius ~12% of text height, capped at 4 px. At 7 pt this is 1 px;
-    # at 24 pt it's 4 px. Inner passes step down to 1.
-    outer = max(1, min(4, fh * 12 // 100))
-    radii = (outer,
-             max(1, outer * 3 // 4),
-             max(1, outer // 2),
-             1)
-    for radius, alpha in zip(radii, _NEON_GLOW_ALPHAS):
-        p.setPen(QColor(glow_rgb[0], glow_rgb[1], glow_rgb[2], alpha))
-        for dx, dy in _OUTLINE_OFFSETS:
-            p.drawText(x + dx * radius, y + dy * radius, text)
-    # Core: brighten by a fixed amount so the color stays recognizable (cyan
-    # ×1.0 reads as cyan, not pale lavender) while still being clearly lighter
-    # than the saturated halo behind it.
-    cr = min(255, glow_rgb[0] + 100)
-    cg = min(255, glow_rgb[1] + 100)
-    cb = min(255, glow_rgb[2] + 100)
-    p.setPen(QColor(cr, cg, cb, core_alpha))
-    p.drawText(x, y, text)
+    path = QPainterPath()
+    path.addText(float(x), float(y), font, text)
+
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setBrush(Qt.NoBrush)
+
+    def stroke(width: float, color: QColor) -> None:
+        pen = QPen(color)
+        pen.setWidthF(width)
+        pen.setJoinStyle(Qt.RoundJoin)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.drawPath(path)
+
+    r, g, b = glow_rgb
+    # Halo first (widest), so the keyline and glyphs sit on top of it.
+    if not light and fh >= 16:
+        stroke(max(3.0, fh * 0.30), QColor(r, g, b, 34))
+    stroke(max(2.4, fh * 0.17), QColor(r, g, b, 78))
+    stroke(max(1.6, fh * 0.075), QColor(0, 0, 0, 205))
+
+    # Core: lightened toward white but still recognisably the theme colour.
+    core = QColor(r + (255 - r) * 38 // 100, g + (255 - g) * 38 // 100,
+                  b + (255 - b) * 38 // 100, core_alpha)
+    p.setPen(Qt.NoPen)
+    p.fillPath(path, core)
+    p.restore()
 
 
 def _bump_scale(elapsed_ms: float) -> float:
@@ -108,6 +161,12 @@ class BoardView(QWidget):
         self._score: float = 0.0
         self._score_bump_start_ms: float = -1.0
         self._multiplier: float = 1.0
+        self._last_speed_line_ms: float = 0.0
+        # Glint position for the cell currently being painted (None = off).
+        self._shimmer_pos: Optional[float] = None
+        self._shimmer_origin: Tuple[int, int] = (0, 0)
+        # Rendered block sprites, keyed by everything that affects the look.
+        self._sprites: dict = {}
 
     def set_theme(self, theme: Theme) -> None:
         self.theme = theme
@@ -150,23 +209,140 @@ class BoardView(QWidget):
         cell = self._cell_size()
         bx, by, bw, bh = self._board_rect(cell)
 
+        # Screen shake moves everything except the score text, which stays
+        # put so the eye has an anchor.
+        sx, sy = self.effects.shake_offset()
+        painter.save()
+        if sx or sy:
+            painter.translate(sx, sy)
+
         # Most themes paint no playfield at all — blocks float against
         # whatever is behind the widget (desktop, taskbar). Retro is the
         # exception: it paints the pale LCD screen the blocks live on.
         if self.theme.panel:
             self._draw_panel(painter, bx, by, bw, bh, cell)
+        elif self.theme.rail_rgb is not None:
+            self._draw_rails(painter, bx, by, bw, bh)
 
+        self._spawn_speed_lines(bx, by, bw, bh, cell)
+        self.effects.draw_under(painter)
+
+        self._shimmer_pos = self._shimmer_position(bw + bh)
+        self._shimmer_origin = (bx, by)
         self._draw_stack(painter, bx, by, cell)
         if self.game.piece is not None:
             self._draw_ghost(painter, bx, by, cell, self.game.piece)
             self._draw_piece(painter, bx, by, cell, self.game.piece)
+        self._shimmer_pos = None
 
         ox, oy = self._board_origin(cell)
         self._draw_hold(painter, ox, oy, cell)
         self._draw_preview(painter, ox + (HOLD_W_CELLS + BOARD_W) * cell, oy, cell)
 
         self.effects.draw(painter, self.width(), self.height())
+        painter.restore()
         self._draw_score_overlay(painter, bx, by, bw, bh)
+        self._draw_callouts(painter, bw)
+
+    # ---- ambience ---------------------------------------------------------
+    def _draw_rails(self, p: QPainter, bx: int, by: int, bw: int, bh: int) -> None:
+        """Hint at the well: two side rails that fade out upward and a floor
+        line that fades out toward its ends. Light enough to vanish into the
+        desktop, present enough that pieces have something to fall *into*."""
+        r, g, b = self.theme.rail_rgb
+        top = by + bh * 0.35
+        for x in (bx - 2, bx + bw + 1):
+            grad = QLinearGradient(0, top, 0, by + bh)
+            grad.setColorAt(0.0, QColor(r, g, b, 0))
+            grad.setColorAt(1.0, QColor(r, g, b, 95))
+            p.fillRect(QRectF(x, top, 1, by + bh - top), grad)
+        floor = QLinearGradient(bx - 2, 0, bx + bw + 2, 0)
+        floor.setColorAt(0.0, QColor(r, g, b, 0))
+        floor.setColorAt(0.5, QColor(r, g, b, 120))
+        floor.setColorAt(1.0, QColor(r, g, b, 0))
+        p.fillRect(QRectF(bx - 2, by + bh - 1, bw + 4, 1), floor)
+
+    def _spawn_speed_lines(self, bx: int, by: int, bw: int, bh: int, cell: int) -> None:
+        """While the typing multiplier runs hot, streaks rise through the
+        well — the faster the typing, the denser the stream."""
+        m = self._multiplier
+        if m < SPEED_LINES_FROM or bw < 60:
+            return
+        now = time.monotonic() * 1000
+        heat = min(1.0, (m - SPEED_LINES_FROM) / (SPEED_LINES_FULL - SPEED_LINES_FROM))
+        interval = 90 - 70 * heat  # ms between streaks: 90 → 20
+        if now - self._last_speed_line_ms < interval:
+            return
+        self._last_speed_line_ms = now
+        lo, hi = self.theme.multiplier_low_rgb, self.theme.multiplier_high_rgb
+        rgb = tuple(int(lo[i] + (hi[i] - lo[i]) * heat) for i in range(3))
+        self.effects.speed_line(
+            bx + random.uniform(0, bw), by + bh - random.uniform(0, bh * 0.35),
+            cell * random.uniform(1.2, 2.6), rgb)
+
+    def _shimmer_position(self, span: int) -> Optional[float]:
+        """Diagonal coordinate (px along x+y) of the glint, or None between
+        sweeps."""
+        if not self.theme.shimmer:
+            return None
+        t = (time.monotonic() * 1000) % SHIMMER_PERIOD_MS
+        if t > SHIMMER_SWEEP_MS:
+            return None
+        return (t / SHIMMER_SWEEP_MS) * (span * 1.25) - span * 0.125
+
+    def _draw_callouts(self, p: QPainter, bw: int) -> None:
+        if not self.effects.callouts:
+            return
+        now_ms = time.monotonic() * 1000
+        theme = self.theme
+        base_pt = max(7.0, min(30.0, bw / 9.5))
+        for c in self.effects.callouts:
+            t = c.progress(now_ms)
+            if c.banner:
+                # Pop in with a little overshoot, hold, then fade while rising.
+                if t < 0.10:
+                    scale = 0.5 + 0.75 * (t / 0.10)
+                elif t < 0.20:
+                    scale = 1.25 - 0.25 * ((t - 0.10) / 0.10)
+                else:
+                    scale = 1.0
+                alpha = 1.0 if t < 0.6 else max(0.0, 1.0 - (t - 0.6) / 0.4)
+            else:
+                scale = 0.62
+                alpha = 1.0 if t < 0.4 else max(0.0, 1.0 - (t - 0.4) / 0.6)
+            if alpha <= 0.02:
+                continue
+            y = c.y - c.rise * (1.0 - (1.0 - t) ** 2)
+            p.save()
+            p.setOpacity(alpha)
+            for text, rel in c.lines:
+                font = QFont()
+                font.setFamilies(_BANNER_FAMILIES)
+                font.setBold(True)
+                font.setItalic(c.banner)
+                # Shrink to fit: a banner may spill past the well a little,
+                # but never past the widget.
+                pt = base_pt * rel * scale
+                font.setPointSizeF(max(5.0, pt))
+                p.setFont(font)
+                fm = p.fontMetrics()
+                tw = fm.horizontalAdvance(text)
+                limit = min(self.width() - 8, bw * 1.3)
+                if tw > limit and tw > 0:
+                    font.setPointSizeF(max(5.0, pt * limit / tw))
+                    p.setFont(font)
+                    fm = p.fontMetrics()
+                    tw = fm.horizontalAdvance(text)
+                tx = int(c.x - tw / 2)
+                ty = int(y + fm.ascent() / 2)
+                if theme.text_glow:
+                    _draw_neon_text(p, tx, ty, text, c.rgb, light=True)
+                else:
+                    _draw_outlined_text(
+                        p, tx, ty, text, QColor(c.rgb[0], c.rgb[1], c.rgb[2]),
+                        outline_rgb=theme.text_outline_rgb, outline_alpha=230)
+                y += fm.height() * 0.92
+            p.restore()
 
     def _draw_score_overlay(self, p: QPainter, bx: int, by: int, bw: int, bh: int) -> None:
         if bw < 30 or bh < 30:
@@ -289,17 +465,162 @@ class BoardView(QWidget):
             else:
                 p.fillRect(x, y, cell, cell, QColor(rgb[0], rgb[1], rgb[2], alpha))
             return
+        # Blocks are drawn from a sprite cache: the layered, antialiased
+        # styles (neon bloom, ember glow) cost far too much to rebuild for
+        # ~100 cells every frame, and a block's look depends only on
+        # (theme, colour, size, alpha) — plus a pulse step for ember.
+        level = 0
+        if self.theme.block_style == 'ember':
+            # Each cell breathes on its own phase (derived from its position).
+            pulse = 0.5 + 0.5 * math.sin(time.monotonic() * 2.1 + x * 0.37 + y * 0.23)
+            level = int(pulse * (EMBER_PULSE_STEPS - 1) + 0.5)
+        pad = cell // 3 + 2  # room for halos that spill past the cell
+        p.drawPixmap(x - pad, y - pad, self._cell_sprite(rgb, cell, alpha, level, pad))
+        pos = self._shimmer_pos
+        if pos is not None:
+            self._draw_shimmer(p, x, y, cell, pos)
+
+    def _cell_sprite(self, rgb: tuple, cell: int, alpha: int, level: int,
+                     pad: int) -> QPixmap:
+        dpr = self.devicePixelRatioF()
+        key = (self.theme.name, rgb, cell, alpha, level, dpr)
+        sprite = self._sprites.get(key)
+        if sprite is not None:
+            return sprite
+        if len(self._sprites) > 600:
+            self._sprites.clear()  # resized / re-themed a lot; start over
+        side = cell + 2 * pad
+        sprite = QPixmap(int(side * dpr), int(side * dpr))
+        sprite.setDevicePixelRatio(dpr)
+        sprite.fill(QColor(0, 0, 0, 0))
+        sp = QPainter(sprite)
         style = self.theme.block_style
-        if style == 'candy':
-            self._draw_cell_candy(p, x, y, cell, rgb, alpha)
+        if style == 'soft':
+            self._draw_cell_soft(sp, pad, pad, cell, rgb, alpha)
+        elif style == 'ember':
+            self._draw_cell_ember(sp, pad, pad, cell, rgb, alpha,
+                                  0.64 + 0.36 * level / (EMBER_PULSE_STEPS - 1))
+        elif style == 'flat':
+            self._draw_cell_flat(sp, pad, pad, cell, rgb, alpha)
+        elif style == 'candy':
+            self._draw_cell_candy(sp, pad, pad, cell, rgb, alpha)
         elif style == 'neon':
-            self._draw_cell_neon(p, x, y, cell, rgb, alpha)
+            self._draw_cell_neon(sp, pad, pad, cell, rgb, alpha)
         elif style == 'glass':
-            self._draw_cell_glass(p, x, y, cell, rgb, alpha)
+            self._draw_cell_glass(sp, pad, pad, cell, rgb, alpha)
         elif style == 'lcd':
-            self._draw_cell_lcd(p, x, y, cell, rgb, alpha)
+            self._draw_cell_lcd(sp, pad, pad, cell, rgb, alpha)
         else:
-            self._draw_cell_bevel(p, x, y, cell, rgb, alpha)
+            self._draw_cell_bevel(sp, pad, pad, cell, rgb, alpha)
+        sp.end()
+        self._sprites[key] = sprite
+        return sprite
+
+    def _draw_shimmer(self, p: QPainter, x: int, y: int, cell: int, pos: float) -> None:
+        """One cell's share of the glint: brightest where the sweep line
+        crosses the cell's centre, gone a few cells either side."""
+        ox, oy = self._shimmer_origin
+        d = abs((x - ox) + (y - oy) + cell - pos)
+        reach = cell * 2.2
+        if d >= reach:
+            return
+        a = int(120 * (1.0 - d / reach) ** 2)
+        if a <= 2:
+            return
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        path = QPainterPath()
+        rad = max(2.0, cell / 4.5)
+        path.addRoundedRect(QRectF(x + 0.5, y + 0.5, cell - 1.0, cell - 1.0), rad, rad)
+        p.fillPath(path, QColor(255, 255, 255, a))
+        p.restore()
+
+    def _draw_cell_soft(self, p: QPainter, x: int, y: int, cell: int,
+                        rgb: tuple, alpha: int) -> None:
+        """Ambient's block: a soft pastel tile. Gently rounded, a whisper of
+        top-to-bottom gradient, a pale top edge, and a thin darker outline so
+        the pastels don't dissolve into a white wallpaper."""
+        if cell < 8:
+            p.fillRect(x, y, cell, cell, QColor(rgb[0], rgb[1], rgb[2], alpha))
+            return
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        rad = max(1.5, cell / 6.5)
+        body = QRectF(x + 0.5, y + 0.5, cell - 1.0, cell - 1.0)
+        path = QPainterPath()
+        path.addRoundedRect(body, rad, rad)
+        grad = QLinearGradient(x, y, x, y + cell)
+        grad.setColorAt(0.0, QColor(min(255, rgb[0] + 26), min(255, rgb[1] + 26),
+                                    min(255, rgb[2] + 26), alpha))
+        grad.setColorAt(1.0, QColor(rgb[0] * 84 // 100, rgb[1] * 84 // 100,
+                                    rgb[2] * 86 // 100, alpha))
+        p.fillPath(path, grad)
+        pen = QPen(QColor(rgb[0] * 50 // 100, rgb[1] * 50 // 100,
+                          rgb[2] * 55 // 100, 150 * alpha // 255))
+        pen.setWidthF(1.0)
+        p.setPen(pen)
+        p.drawPath(path)
+        p.fillRect(QRectF(x + rad + 0.5, y + 1.5, cell - 2 * rad - 1.0, 1.0),
+                   QColor(255, 255, 255, 110 * alpha // 255))
+        p.restore()
+
+    def _draw_cell_ember(self, p: QPainter, x: int, y: int, cell: int,
+                         rgb: tuple, alpha: int, pulse: float) -> None:
+        """Forge block: a coal that is hot inside. Dark crust, heat welling
+        up from the base, a glowing rim, and a slow per-cell breathing so the
+        stack smoulders instead of sitting still."""
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        rad = max(1.5, cell / 6.0)
+        # Heat haze around the block; also the dark anchor on pale wallpapers.
+        halo = QPainterPath()
+        hr = max(1.5, cell / 7.0)
+        halo.addRoundedRect(QRectF(x - hr, y - hr, cell + 2 * hr, cell + 2 * hr),
+                            rad + hr, rad + hr)
+        p.fillPath(halo, QColor(20, 6, 4, 70 * alpha // 255))
+        p.fillPath(halo, QColor(rgb[0], rgb[1] * 60 // 100, rgb[2] * 30 // 100,
+                                int(46 * pulse) * alpha // 255))
+
+        body = QPainterPath()
+        body.addRoundedRect(QRectF(x + 0.5, y + 0.5, cell - 1.0, cell - 1.0), rad, rad)
+        grad = QLinearGradient(x, y, x, y + cell)
+        grad.setColorAt(0.0, QColor(34, 20, 18, alpha))
+        grad.setColorAt(0.5, QColor(rgb[0] * 34 // 100, rgb[1] * 22 // 100,
+                                    rgb[2] * 16 // 100, alpha))
+        k = int(100 * pulse)
+        grad.setColorAt(1.0, QColor(rgb[0] * k // 100, rgb[1] * k // 110,
+                                    rgb[2] * k // 130, alpha))
+        p.fillPath(body, grad)
+
+        pen = QPen(QColor(rgb[0], rgb[1], rgb[2], int(235 * pulse) * alpha // 255))
+        pen.setWidthF(1.3 if cell >= 13 else 1.0)
+        p.setPen(pen)
+        p.drawPath(body)
+        if cell >= 11:
+            # The hottest seam, along the base.
+            p.fillRect(QRectF(x + rad, y + cell - 3.0, cell - 2 * rad, 1.2),
+                       QColor(255, min(255, rgb[1] + 90), min(255, rgb[2] + 90),
+                              int(210 * pulse) * alpha // 255))
+        p.restore()
+
+    def _draw_cell_flat(self, p: QPainter, x: int, y: int, cell: int,
+                        rgb: tuple, alpha: int) -> None:
+        """Ink block: one flat tone, crisp dark keyline, a gutter between
+        cells. No gradient, no gloss — the restraint is the style."""
+        if cell < 8:
+            p.fillRect(x, y, cell, cell, QColor(rgb[0], rgb[1], rgb[2], alpha))
+            return
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        rad = max(1.5, cell / 7.0)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(x + 1.0, y + 1.0, cell - 2.0, cell - 2.0), rad, rad)
+        p.fillPath(path, QColor(rgb[0], rgb[1], rgb[2], alpha))
+        pen = QPen(QColor(12, 12, 14, 215 * alpha // 255))
+        pen.setWidthF(1.2)
+        p.setPen(pen)
+        p.drawPath(path)
+        p.restore()
 
     def _draw_cell_bevel(self, p: QPainter, x: int, y: int, cell: int,
                          rgb: tuple, alpha: int) -> None:
@@ -575,52 +896,100 @@ class BoardView(QWidget):
             self._draw_cell(p, x, y, scale, kind, alpha=alpha)
 
     # ---- effects trigger --------------------------------------------------
-    def trigger_clear_effect(self, rows: List[int], piece_kind: str) -> None:
+    def trigger_lock_effect(self, cells: List[Tuple[int, int]], piece_kind: str) -> None:
+        """Brief flash on the cells a piece just locked into."""
         cell = self._cell_size()
         bx, by, _, _ = self._board_rect(cell)
-        rgb = self.theme.block_colors.get(piece_kind, (255, 255, 255))
-        for raw_y in rows:
-            vy = raw_y - BUFFER
+        for gx, gy in cells:
+            vy = gy - BUFFER
             if vy < 0 or vy >= BOARD_H:
                 continue
+            self.effects.flash(bx + gx * cell, by + vy * cell, cell, cell,
+                               self.theme.flash_rgb, life_ms=190, peak_alpha=150)
+
+    def trigger_clear_effect(self, rows: List[int], piece_kind: str,
+                             t_spin: str = '', combo: int = 0, b2b: int = 0,
+                             perfect: bool = False, points: float = 0.0) -> None:
+        """Everything that happens when a lock scores: row wipe + particles
+        for cleared lines, a banner for anything better than a single, a
+        shockwave and a jolt for the big ones, and a points popup."""
+        cell = self._cell_size()
+        bx, by, bw, bh = self._board_rect(cell)
+        theme = self.theme
+        rgb = theme.block_colors.get(piece_kind, (255, 255, 255))
+        lines = len(rows)
+        banner, big = clear_banner(lines, t_spin, combo, b2b, perfect)
+
+        visible = [r - BUFFER for r in rows if 0 <= r - BUFFER < BOARD_H]
+        # Spread the particle budget across rows so a quad is a bigger burst
+        # than a single, but not four times the draw cost.
+        per_cell = max(3, theme.particle_count * 2 // (1 + lines)) if lines else 0
+        for vy in visible:
             cy = by + vy * cell + cell // 2
+            self.effects.flash(bx, by + vy * cell, bw, cell, theme.flash_rgb,
+                               life_ms=300, peak_alpha=215, wipe=True)
             for gx in range(BOARD_W):
-                cx = bx + gx * cell + cell // 2
-                self.effects.burst(self.theme, cx, cy, rgb)
+                self.effects.burst(theme, bx + gx * cell + cell // 2, cy, rgb,
+                                   count=per_cell)
+
+        if visible:
+            mid_y = by + (sum(visible) / len(visible) + 0.5) * cell
+        else:
+            mid_y = by + bh * 0.6
+        cx = bx + bw / 2
+        if big:
+            self.effects.ring(cx, mid_y, rgb, bw * 0.95, cell * (2.0 + lines), life_ms=480,
+                              width=max(2.0, cell / 6))
+            self.effects.ring(cx, mid_y, theme.flash_rgb, bw * 0.6, cell * (1.2 + lines * 0.6),
+                              life_ms=360, width=1.5)
+            self.effects.shake(max(2.0, cell * 0.22), 240)
+        elif t_spin and lines:
+            self.effects.ring(cx, mid_y, rgb, bw * 0.6, cell * 2.0, life_ms=380)
+
+        if banner:
+            # Retro's panel is mid-green: only ink reads on it.
+            bright = (theme.score_rgb if theme.panel
+                      else tuple(min(255, c + 50) for c in rgb))
+            # Banners sit in the upper-middle of the well, clear of the score
+            # readout above and (usually) the stack below.
+            self.effects.callout(banner, cx, by + bh * 0.42, bright,
+                                 rise=cell * 1.2, life_ms=1250 if big else 1000)
+        if points >= 1:
+            self.effects.callout([(f"+{self._format_score(points)}", 1.0)],
+                                 cx, mid_y, theme.score_rgb,
+                                 rise=cell * 2.2, life_ms=800, banner=False)
 
     def trigger_collapse_effect(self, grid_snapshot) -> None:
         """Spawn debris from the entire pre-wipe stack and stop showing the
         playfield blocks until the animation ends."""
         cell = self._cell_size()
-        bx, by, _, _ = self._board_rect(cell)
+        bx, by, bw, bh = self._board_rect(cell)
         self.effects.collapse(self.theme, bx, by, cell, BUFFER, grid_snapshot)
+        self.effects.flash(bx, by, bw, bh, self.theme.flash_rgb,
+                           life_ms=380, peak_alpha=110)
+        self.effects.shake(max(3.0, cell * 0.4), 420)
 
     def trigger_slam_effect(self, cols: List[int], start_row: int, end_row: int,
                             piece_kind: str) -> None:
-        """Sparse motion trail through `cols` + a single impact pop at end_row.
-        Deliberately quiet so slams read as a punctuation, not fireworks."""
+        """Hard drop: a light beam down each column the piece fell through,
+        dust skimming out from the impact, and a short downward jolt."""
         cell = self._cell_size()
-        bx, by, _, _ = self._board_rect(cell)
+        bx, by, bw, bh = self._board_rect(cell)
         rgb = self.theme.block_colors.get(piece_kind, (255, 255, 255))
-
-        # Trail: every other row, one particle per column (not every col).
-        for row in range(start_row, end_row + 1, 2):
-            vy = row - BUFFER
-            if vy < 0 or vy >= BOARD_H:
-                continue
-            cy = by + vy * cell + cell // 2
-            # Single particle at the piece's horizontal center for minimal noise.
-            if not cols:
-                continue
-            mid_col = cols[len(cols) // 2]
-            cx = bx + mid_col * cell + cell // 2
-            self.effects.trail(cx, cy, rgb)
-
-        # Impact: one small pop at the landing row center (no per-column burst).
-        end_vy = end_row - BUFFER
-        if 0 <= end_vy < BOARD_H and cols:
-            cy = by + end_vy * cell + cell
-            mid_col = cols[len(cols) // 2]
-            cx = bx + mid_col * cell + cell // 2
-            for _ in range(4):  # tiny burst — 4 particles
-                self.effects.trail(cx, cy, rgb)
+        if not cols:
+            return
+        y0 = by + max(0, start_row - BUFFER) * cell
+        y1 = by + min(BOARD_H, end_row - BUFFER + 1) * cell
+        for col in cols:
+            self.effects.beam(bx + col * cell + cell / 2, y0, y1, cell * 0.8, rgb)
+        if y1 > by:
+            left = bx + cols[0] * cell
+            right = bx + (cols[-1] + 1) * cell
+            for _ in range(5):
+                self.effects.dust(left, y1 - 1, rgb, -1)
+                self.effects.dust(right, y1 - 1, rgb, 1)
+            self.effects.flash(left, y1 - 2, right - left, 2, self.theme.flash_rgb,
+                               life_ms=160, peak_alpha=190)
+        # Longer falls hit harder.
+        fall = max(0, end_row - start_row)
+        self.effects.shake(min(cell * 0.2, 1.0 + fall * 0.12), 150)

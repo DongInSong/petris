@@ -44,6 +44,8 @@ class ClearEvent:
     t_spin: str  # '', 'mini', 'full'
     piece_kind: str
     perfect_clear: bool = False
+    # Board cells (x, y) the piece locked into, before any rows were removed.
+    cells: List[Tuple[int, int]] = field(default_factory=list)
 
 
 @dataclass
@@ -226,14 +228,16 @@ class Game:
             return
         t_spin = self._detect_t_spin()
         piece_kind = self.piece.kind
-        for x, y in self.piece.minos():
+        cells = self.piece.minos()
+        for x, y in cells:
             self.board.set(x, y, piece_kind)
         # Top-out: locked piece entirely in buffer above visible area and nothing cleared.
-        top_out = all(y < self.board.h - 20 for _, y in self.piece.minos())
+        top_out = all(y < self.board.h - 20 for _, y in cells)
         cleared = self.board.clear_full_lines()
         perfect = all(c is None for row in self.board.grid for c in row)
         self.pending_events.append(
-            ClearEvent(rows=cleared, t_spin=t_spin, piece_kind=piece_kind, perfect_clear=perfect)
+            ClearEvent(rows=cleared, t_spin=t_spin, piece_kind=piece_kind,
+                       perfect_clear=perfect, cells=cells)
         )
         self.piece = None
         if top_out and not cleared:
