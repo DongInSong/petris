@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.2 — 2026-12-02
+
+- At 50% scale the sidebar's ↘ (snap bottom-right) button was missing:
+  the ▶ manual-play button added in 1.2.0 took its slot in the 200px-tall
+  sidebar. ▶ now sits below the four snap buttons, so all four corners
+  show again at 50% (▶ stays in the tray menu there); larger scales are
+  unchanged apart from ▶ moving down.
+
 ## 1.2.1 — 2026-11-30
 
 - The AI no longer goes out of its way to end a T placement with a

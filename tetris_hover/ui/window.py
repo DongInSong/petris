@@ -442,12 +442,12 @@ class HoverWindow(QWidget):
         vl.addWidget(self.btn_quit, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_hide, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_scale, alignment=Qt.AlignHCenter)
-        vl.addWidget(self.btn_manual, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_opacity, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_tl, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_tr, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_bl, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_br, alignment=Qt.AlignHCenter)
+        vl.addWidget(self.btn_manual, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_theme, alignment=Qt.AlignHCenter)
         vl.addWidget(self.btn_diary, alignment=Qt.AlignHCenter)
         vl.addWidget(self.mult_bar, alignment=Qt.AlignHCenter)
@@ -908,7 +908,8 @@ class HoverWindow(QWidget):
 
         Priority: escape hatches (quit/hide/scale) first, then the 4 snap
         corners — those have to stay as a group since users reposition often —
-        then cosmetic controls.
+        then manual play and cosmetic controls. At 50% scale (200px tall) the
+        list fits exactly through ↘, so nothing new may go above it.
         """
         # (widget, height-with-spacing)
         items = [
@@ -916,12 +917,12 @@ class HoverWindow(QWidget):
             (self.btn_quit, 20),
             (self.btn_hide, 20),
             (self.btn_scale, 20),
-            (self.btn_manual, 20),
             (self.btn_opacity, 20),
             (self.btn_tl, 20),
             (self.btn_tr, 20),
             (self.btn_bl, 20),
             (self.btn_br, 20),
+            (self.btn_manual, 20),  # tray menu has it too
             (self.btn_theme, 20),
             (self.btn_diary, 20),
             (self.mult_bar, 38),
